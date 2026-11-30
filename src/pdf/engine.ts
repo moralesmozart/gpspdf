@@ -35,13 +35,22 @@ export async function redrawThumb(page: DocPage): Promise<string> {
 }
 
 export async function buildPdf(pages: DocPage[]): Promise<Uint8Array> {
+  try {
+    return await assemble(pages, true)
+  } catch (error) {
+    console.error(error)
+    return assemble(pages, false)
+  }
+}
+
+async function assemble(pages: DocPage[], copyPdf: boolean): Promise<Uint8Array> {
   const out = await PDFDocument.create()
   const loaded = new Map<Uint8Array, PDFDocument>()
   for (const page of pages) {
-    if (page.kind === 'pdf') {
+    if (page.kind === 'pdf' && copyPdf) {
       let src = loaded.get(page.bytes)
       if (!src) {
-        src = await PDFDocument.load(page.bytes.slice())
+        src = await PDFDocument.load(page.bytes.slice(), { ignoreEncryption: true })
         loaded.set(page.bytes, src)
       }
       const [copied] = await out.copyPages(src, [page.pageNumber - 1])
@@ -49,13 +58,35 @@ export async function buildPdf(pages: DocPage[]): Promise<Uint8Array> {
       out.addPage(copied)
       continue
     }
-    const upright = await uprightJpeg(page.bytes, page.mime, page.rotation)
+    if (page.kind === 'pdf') {
+      await appendRenderedPage(out, page)
+      continue
+    }
+    const upright = await uprightJpeg(page.bytes, page.mime, page.rotation, 2400)
     const jpg = await out.embedJpg(upright.bytes)
     const fitted = fitPage(upright.width, upright.height)
     const sheet = out.addPage([fitted.w, fitted.h])
     sheet.drawImage(jpg, { x: 0, y: 0, width: fitted.w, height: fitted.h })
   }
+  if (out.getPageCount() === 0) throw new Error('empty')
   return out.save()
+}
+
+async function appendRenderedPage(out: PDFDocument, page: DocPage) {
+  const pdf = await getDocument({ data: page.bytes.slice() }).promise
+  const src = await pdf.getPage(page.pageNumber)
+  const rotation = quarter(src.rotate + page.rotation)
+  const base = src.getViewport({ scale: 1, rotation })
+  const scale = Math.min(2, 1600 / Math.max(base.width, base.height, 1))
+  const viewport = src.getViewport({ scale, rotation })
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.floor(viewport.width))
+  canvas.height = Math.max(1, Math.floor(viewport.height))
+  await src.render({ canvas, viewport }).promise
+  const blob = await canvasToBlob(canvas, 0.82)
+  const jpeg = await out.embedJpg(new Uint8Array(await blob.arrayBuffer()))
+  const sheet = out.addPage([base.width, base.height])
+  sheet.drawImage(jpeg, { x: 0, y: 0, width: base.width, height: base.height })
 }
 
 export async function splitZip(pages: DocPage[], pageName: string): Promise<Uint8Array> {
@@ -101,12 +132,11 @@ async function pdfThumb(bytes: Uint8Array, pageNumber: number, extra: number) {
 
 async function imageThumb(bytes: Uint8Array, mime: string, rotation: number) {
   const upright = await uprightJpeg(bytes, mime, rotation, 220)
-  const blob = new Blob([upright.bytes], { type: 'image/jpeg' })
-  return blobToDataUrl(blob)
+  return blobToDataUrl(new Blob([bufferOf(upright.bytes)], { type: 'image/jpeg' }))
 }
 
 async function uprightJpeg(bytes: Uint8Array, mime: string, rotation: number, maxEdge?: number) {
-  const bitmap = await createImageBitmap(new Blob([bytes.slice()], { type: mime }))
+  const bitmap = await createImageBitmap(new Blob([bufferOf(bytes)], { type: mime }))
   const turn = quarter(rotation)
   const swap = turn === 90 || turn === 270
   let width = swap ? bitmap.height : bitmap.width
@@ -138,6 +168,10 @@ function fitPage(width: number, height: number) {
 function isPdf(file: File, bytes: Uint8Array) {
   const head = String.fromCharCode(...bytes.slice(0, 5))
   return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf') || head === '%PDF-'
+}
+
+function bufferOf(bytes: Uint8Array) {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
 }
 
 function quarter(angle: number) {

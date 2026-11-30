@@ -67,7 +67,7 @@ export default function App() {
       const bytes = await buildPdf(chosen)
       save(new Blob([toBuffer(bytes)], { type: 'application/pdf' }), t.pdfName)
     } catch {
-      setError(t.need)
+      setError(t.buildError)
     }
     setBusy('')
   }
@@ -80,7 +80,7 @@ export default function App() {
       const bytes = await splitZip(chosen, t.pageName)
       save(new Blob([toBuffer(bytes)], { type: 'application/zip' }), t.zipName)
     } catch {
-      setError(t.need)
+      setError(t.buildError)
     }
     setBusy('')
   }
